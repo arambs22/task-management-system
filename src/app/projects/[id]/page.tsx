@@ -4,19 +4,19 @@ import React, { useEffect, useState } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import MainLayout from '@/components/layout/MainLayout';
 import { Button } from '@/components/ui/button';
+import SprintCard from '@/components/sprints/SprintCard';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import {
   IProject,
   IProjectMember,
-  ISprint,
   ProjectStatus,
   UserRole,
   SprintStatus,
 } from '@/core/interfaces/models';
 import {
-  Calendar,
+  Calendar as CalendarIcon,
   Clock,
   FileText,
   PenSquare,
@@ -25,6 +25,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Plus,
+  RefreshCw,
 } from 'lucide-react';
 import {
   Dialog,
@@ -33,6 +34,7 @@ import {
   DialogHeader,
   DialogTitle,
   DialogTrigger,
+  DialogFooter,
 } from '@/components/ui/dialog';
 import {
   AlertDialog,
@@ -47,12 +49,17 @@ import {
 } from '@/components/ui/alert-dialog';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale/es';
-import { ProjectService, ProjectMemberService } from '@/services/api';
+import { ProjectService, ProjectMemberService, UserService } from '@/services/api';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
 import ProjectForm from '@/components/projects/ProjectForm';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { toast } from '@/components/ui/use-toast';
 import Link from 'next/link';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 
 const ProjectDetailsPage = () => {
   const params = useParams();
@@ -62,11 +69,23 @@ const ProjectDetailsPage = () => {
   const [project, setProject] = useState<IProject | null>(null);
   const [members, setMembers] = useState<IProjectMember[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
+  
+  // Estados para añadir miembros
+  const [isAddMemberDialogOpen, setIsAddMemberDialogOpen] = useState(false);
+  const [availableUsers, setAvailableUsers] = useState<any[]>([]);
+  const [isLoadingUsers, setIsLoadingUsers] = useState(false);
+  const [selectedUserId, setSelectedUserId] = useState<string>('');
+  const [selectedRole, setSelectedRole] = useState<string>('Member');
+  const [isAddingMember, setIsAddingMember] = useState(false);
+  
+  // Estado para eliminar miembro
+  const [isDeletingMember, setIsDeletingMember] = useState<number | null>(null);
 
   // El usuario por defecto para esta demo
   const demoUser = {
@@ -75,35 +94,159 @@ const ProjectDetailsPage = () => {
   };
 
   // Cargar datos del proyecto
-  useEffect(() => {
-    const fetchProjectData = async () => {
+  const fetchProjectData = async (showLoading = true) => {
+    if (showLoading) {
       setIsLoading(true);
-      setError(null);
+    } else {
+      setIsRefreshing(true);
+    }
+    
+    setError(null);
 
-      try {
-        // Cargar proyecto
-        const projectData = await ProjectService.getProjectById(projectId);
-        if (!projectData) {
-          setError('No se encontró el proyecto especificado.');
-          return;
-        }
-        setProject(projectData);
-
-        // Cargar miembros del proyecto
-        const memberData = await ProjectMemberService.getProjectMembersByProject(projectId);
-        setMembers(memberData);
-      } catch (err) {
-        console.error('Error al cargar datos del proyecto:', err);
-        setError('Error al cargar el proyecto. Por favor, inténtelo de nuevo.');
-      } finally {
-        setIsLoading(false);
+    try {
+      console.log(`Cargando datos del proyecto ${projectId}...`);
+      
+      // Cargar proyecto con el método actualizado
+      const projectData = await ProjectService.getProjectById(projectId);
+      
+      if (!projectData) {
+        setError('No se encontró el proyecto especificado.');
+        return;
       }
-    };
+      
+      console.log('Datos del proyecto cargados:', projectData.name);
+      setProject(projectData);
 
+      // Cargar miembros del proyecto
+      const memberData = await ProjectMemberService.getProjectMembersByProject(projectId);
+      setMembers(memberData);
+      
+      // Si estamos refrescando, mostrar mensaje
+      if (!showLoading) {
+        setSuccessMessage('Datos actualizados correctamente');
+        setTimeout(() => {
+          setSuccessMessage(null);
+        }, 3000);
+      }
+    } catch (err) {
+      console.error('Error al cargar datos del proyecto:', err);
+      setError('Error al cargar el proyecto. Por favor, inténtelo de nuevo.');
+    } finally {
+      if (showLoading) {
+        setIsLoading(false);
+      } else {
+        setIsRefreshing(false);
+      }
+    }
+  };
+
+  // Cargar usuarios disponibles para añadir al proyecto
+  const fetchAvailableUsers = async () => {
+    setIsLoadingUsers(true);
+    try {
+      // Obtener todos los usuarios
+      const users = await UserService.getUsers();
+      
+      // Filtrar los usuarios que ya son miembros del proyecto
+      const existingMemberIds = members.map(member => member.user_id);
+      const filteredUsers = users.filter(user => !existingMemberIds.includes(user.id));
+      
+      setAvailableUsers(filteredUsers);
+    } catch (err) {
+      console.error('Error al cargar usuarios disponibles:', err);
+      setError('Error al cargar usuarios. Por favor, inténtelo de nuevo.');
+    } finally {
+      setIsLoadingUsers(false);
+    }
+  };
+
+  // Función para añadir un miembro al proyecto
+  const handleAddMember = async () => {
+    if (!selectedUserId) {
+      setError('Por favor, selecciona un usuario.');
+      return;
+    }
+
+    setIsAddingMember(true);
+    setError(null);
+
+    try {
+      const newMember = {
+        project_id: projectId,
+        user_id: parseInt(selectedUserId),
+        role: selectedRole
+      };
+
+      // Llamar al API para añadir el miembro
+      const addedMember = await ProjectMemberService.addProjectMember(newMember);
+      
+      if (addedMember) {
+        // Actualizar la lista de miembros
+        await fetchProjectData(false);
+        
+        // Cerrar el diálogo y mostrar mensaje de éxito
+        setIsAddMemberDialogOpen(false);
+        setSuccessMessage('Miembro añadido correctamente');
+        
+        // Limpiar el formulario
+        setSelectedUserId('');
+        setSelectedRole('Member');
+        
+        setTimeout(() => {
+          setSuccessMessage(null);
+        }, 3000);
+      } else {
+        throw new Error('No se pudo añadir el miembro');
+      }
+    } catch (err) {
+      console.error('Error al añadir miembro:', err);
+      setError('Error al añadir miembro. Por favor, inténtelo de nuevo.');
+    } finally {
+      setIsAddingMember(false);
+    }
+  };
+
+  // Función para eliminar un miembro del proyecto
+  const handleDeleteMember = async (userId: number) => {
+    setIsDeletingMember(userId);
+    setError(null);
+
+    try {
+      // Llamar al API para eliminar el miembro
+      const success = await ProjectMemberService.removeProjectMember(projectId, userId);
+      
+      if (success) {
+        // Actualizar la lista de miembros
+        const updatedMembers = members.filter(member => member.user_id !== userId);
+        setMembers(updatedMembers);
+        
+        setSuccessMessage('Miembro eliminado correctamente');
+        setTimeout(() => {
+          setSuccessMessage(null);
+        }, 3000);
+      } else {
+        throw new Error('No se pudo eliminar el miembro');
+      }
+    } catch (err) {
+      console.error('Error al eliminar miembro:', err);
+      setError('Error al eliminar miembro. Por favor, inténtelo de nuevo.');
+    } finally {
+      setIsDeletingMember(null);
+    }
+  };
+
+  useEffect(() => {
     if (projectId) {
       fetchProjectData();
     }
   }, [projectId]);
+  
+  // Cargar usuarios disponibles cuando se abre el diálogo
+  useEffect(() => {
+    if (isAddMemberDialogOpen) {
+      fetchAvailableUsers();
+    }
+  }, [isAddMemberDialogOpen]);
 
   // Función para formatear fechas
   const formatDate = (dateString: string): string => {
@@ -196,6 +339,11 @@ const ProjectDetailsPage = () => {
     return 'text-gray-600';
   };
 
+  // Función para refrescar manualmente los datos
+  const handleRefresh = () => {
+    fetchProjectData(false);
+  };
+
   // Manejar actualización de proyecto
   const handleUpdateProject = async (
     projectData: Omit<IProject, 'id' | 'created_at' | 'updated_at'>
@@ -235,6 +383,9 @@ const ProjectDetailsPage = () => {
     try {
       const success = await ProjectService.deleteProject(projectId);
       if (success) {
+        // Forzar recarga de la lista de proyectos
+        await ProjectService.refreshProjects();
+        
         // Redirigir a la página de proyectos
         router.push('/projects');
       } else {
@@ -247,18 +398,35 @@ const ProjectDetailsPage = () => {
     }
   };
 
-  // Obtener nombres de usuario para los miembros
-  const getUserName = async (userId: number) => {
-    try {
-      // Implementa la lógica para obtener el nombre del usuario
-      // Esta es una función simple que podrías implementar en tu UserService
-      // Puedes reemplazarla con tu implementación real
-      return `Usuario ${userId}`;
-    } catch (error) {
-      console.error(`Error fetching user ${userId}:`, error);
-      return `ID: ${userId}`;
-    }
+  // Obtener estadísticas de tareas para el proyecto
+  const getTaskStats = () => {
+    if (!project || !project.sprints) return { total: 0, completed: 0, inProgress: 0, pending: 0 };
+
+    let total = 0;
+    let completed = 0;
+    let inProgress = 0;
+    let pending = 0;
+
+    project.sprints.forEach(sprint => {
+      if (sprint.tasks && sprint.tasks.length > 0) {
+        total += sprint.tasks.length;
+        
+        sprint.tasks.forEach(task => {
+          if (task.status === 2) { // Completada
+            completed++;
+          } else if (task.status === 1) { // En progreso
+            inProgress++;
+          } else { // Pendiente
+            pending++;
+          }
+        });
+      }
+    });
+
+    return { total, completed, inProgress, pending };
   };
+
+  const taskStats = getTaskStats();
 
   return (
     <ProtectedRoute requiredRoles={[UserRole.DEVELOPER, UserRole.MANAGER, UserRole.TESTER]}>
@@ -290,6 +458,15 @@ const ProjectDetailsPage = () => {
                 <h1 className="text-2xl font-bold">
                   {isLoading ? <Skeleton className="h-8 w-64" /> : project?.name}
                 </h1>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 w-8 p-0"
+                  onClick={handleRefresh}
+                  disabled={isRefreshing || isLoading}
+                >
+                  <RefreshCw className={`h-4 w-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+                </Button>
               </div>
               {isLoading ? (
                 <Skeleton className="h-6 w-32" />
@@ -313,14 +490,17 @@ const ProjectDetailsPage = () => {
                       obligatorios.
                     </DialogDescription>
                   </DialogHeader>
-                  {project && (
+                    {project && (
                     <ProjectForm
                       project={project}
-                      onSubmit={handleUpdateProject}
+                      onSubmit={(updatedProject) => {
+                      console.log('Project before update:', project);
+                      handleUpdateProject(updatedProject);
+                      }}
                       onCancel={() => setIsEditDialogOpen(false)}
                       isSubmitting={isUpdating}
                     />
-                  )}
+                    )}
                 </DialogContent>
               </Dialog>
 
@@ -367,6 +547,44 @@ const ProjectDetailsPage = () => {
             </Alert>
           )}
 
+          {/* Resumen del proyecto */}
+          {!isLoading && project && (
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+              <Card>
+                <CardHeader className="py-4 px-6">
+                  <CardTitle className="text-sm font-medium text-gray-500">TAREAS TOTALES</CardTitle>
+                </CardHeader>
+                <CardContent className="py-0 px-6 pb-4">
+                  <div className="text-2xl font-bold">{taskStats.total}</div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="py-4 px-6">
+                  <CardTitle className="text-sm font-medium text-gray-500">COMPLETADAS</CardTitle>
+                </CardHeader>
+                <CardContent className="py-0 px-6 pb-4">
+                  <div className="text-2xl font-bold text-green-600">{taskStats.completed}</div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="py-4 px-6">
+                  <CardTitle className="text-sm font-medium text-gray-500">EN PROGRESO</CardTitle>
+                </CardHeader>
+                <CardContent className="py-0 px-6 pb-4">
+                  <div className="text-2xl font-bold text-blue-600">{taskStats.inProgress}</div>
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader className="py-4 px-6">
+                  <CardTitle className="text-sm font-medium text-gray-500">PENDIENTES</CardTitle>
+                </CardHeader>
+                <CardContent className="py-0 px-6 pb-4">
+                  <div className="text-2xl font-bold text-amber-600">{taskStats.pending}</div>
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
           {/* Contenido principal con pestañas */}
           <Tabs defaultValue="details" className="w-full">
             <TabsList className="mb-4">
@@ -406,7 +624,7 @@ const ProjectDetailsPage = () => {
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
                           <h3 className="font-medium flex items-center mb-1">
-                            <Calendar className="h-4 w-4 mr-2" /> Fechas
+                            <CalendarIcon className="h-4 w-4 mr-2" /> Fechas
                           </h3>
                           <div className="space-y-1">
                             <p className="text-sm text-gray-700">
@@ -455,9 +673,76 @@ const ProjectDetailsPage = () => {
                     <CardTitle>Miembros del Proyecto</CardTitle>
                     <CardDescription>Equipo asignado a este proyecto</CardDescription>
                   </div>
-                  <Button variant="outline" size="sm">
-                    <Plus className="h-4 w-4 mr-2" /> Añadir miembro
-                  </Button>
+                  {/* Diálogo para añadir miembros */}
+                  <Dialog open={isAddMemberDialogOpen} onOpenChange={setIsAddMemberDialogOpen}>
+                    <DialogTrigger asChild>
+                      <Button variant="outline" size="sm">
+                        <Plus className="h-4 w-4 mr-2" /> Añadir miembro
+                      </Button>
+                    </DialogTrigger>
+                    <DialogContent>
+                      <DialogHeader>
+                        <DialogTitle>Añadir Miembro al Proyecto</DialogTitle>
+                        <DialogDescription>
+                          Selecciona un usuario y asígnale un rol en el proyecto.
+                        </DialogDescription>
+                      </DialogHeader>
+                      
+                      <div className="space-y-4 py-4">
+                        <div className="space-y-2">
+                          <Label htmlFor="user">Usuario</Label>
+                          <Select 
+                            onValueChange={setSelectedUserId} 
+                            value={selectedUserId}
+                          >
+                            <SelectTrigger id="user" className="w-full">
+                              <SelectValue placeholder="Selecciona un usuario" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {isLoadingUsers ? (
+                                <SelectItem value="loading" disabled>Cargando usuarios...</SelectItem>
+                              ) : availableUsers.length > 0 ? (
+                                availableUsers.map(user => (
+                                  <SelectItem key={user.id} value={String(user.id)}>
+                                    {user.username} ({user.email})
+                                  </SelectItem>
+                                ))
+                              ) : (
+                                <SelectItem value="none" disabled>No hay usuarios disponibles</SelectItem>
+                              )}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        
+                        <div className="space-y-2">
+                          <Label htmlFor="role">Rol</Label>
+                          <Select 
+                            onValueChange={setSelectedRole} 
+                            value={selectedRole}
+                          >
+                            <SelectTrigger id="role" className="w-full">
+                              <SelectValue placeholder="Selecciona un rol" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="Member">Miembro</SelectItem>
+                              <SelectItem value="Developer">Desarrollador</SelectItem>
+                              <SelectItem value="Tester">Tester</SelectItem>
+                              <SelectItem value="Manager">Manager</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                      </div>
+                      
+                      <DialogFooter>
+                        <Button variant="outline" onClick={() => setIsAddMemberDialogOpen(false)}>
+                          Cancelar
+                        </Button>
+                        <Button onClick={handleAddMember} disabled={isAddingMember || !selectedUserId}>
+                          {isAddingMember ? 'Añadiendo...' : 'Añadir Miembro'}
+                        </Button>
+                      </DialogFooter>
+                    </DialogContent>
+                  </Dialog>
                 </CardHeader>
                 <CardContent>
                   {isLoading ? (
@@ -473,6 +758,8 @@ const ProjectDetailsPage = () => {
                           <thead>
                             <tr className="border-b">
                               <th className="text-left py-2 px-4 font-medium">ID</th>
+                              <th className="text-left py-2 px-4 font-medium">Nombre</th>
+                              <th className="text-left py-2 px-4 font-medium">Correo</th>
                               <th className="text-left py-2 px-4 font-medium">Rol</th>
                               <th className="text-left py-2 px-4 font-medium">Fecha de Unión</th>
                               <th className="text-left py-2 px-4 font-medium">Acciones</th>
@@ -485,14 +772,51 @@ const ProjectDetailsPage = () => {
                                 className="border-b"
                               >
                                 <td className="py-2 px-4">{member.user_id}</td>
+                                <td className="py-2 px-4">
+                                  {member.user ? member.user.username : 'Usuario no encontrado'}
+                                </td>
+                                <td className="py-2 px-4">
+                                  {member.user ? member.user.email : 'Correo no disponible'}
+                                </td>
                                 <td className="py-2 px-4">{member.role || 'Miembro'}</td>
                                 <td className="py-2 px-4">
                                   {member.joined_date ? formatDate(member.joined_date) : 'N/A'}
                                 </td>
                                 <td className="py-2 px-4">
-                                  <Button variant="ghost" size="sm" className="h-8 w-8 p-0">
-                                    <Trash2 className="h-4 w-4 text-red-500" />
-                                  </Button>
+                                  <AlertDialog>
+                                    <AlertDialogTrigger asChild>
+                                      <Button 
+                                        variant="ghost" 
+                                        size="sm" 
+                                        className="h-8 w-8 p-0"
+                                        disabled={isDeletingMember === member.user_id}
+                                      >
+                                        {isDeletingMember === member.user_id ? (
+                                          <RefreshCw className="h-4 w-4 animate-spin" />
+                                        ) : (
+                                          <Trash2 className="h-4 w-4 text-red-500" />
+                                        )}
+                                      </Button>
+                                    </AlertDialogTrigger>
+                                    <AlertDialogContent>
+                                      <AlertDialogHeader>
+                                        <AlertDialogTitle>¿Eliminar miembro?</AlertDialogTitle>
+                                        <AlertDialogDescription>
+                                          ¿Estás seguro de que deseas eliminar a {member.user?.username || 'este miembro'} del proyecto? 
+                                          Esta acción no se puede deshacer.
+                                        </AlertDialogDescription>
+                                      </AlertDialogHeader>
+                                      <AlertDialogFooter>
+                                        <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                                        <AlertDialogAction 
+                                          onClick={() => handleDeleteMember(member.user_id)}
+                                          className="bg-red-600 hover:bg-red-700"
+                                        >
+                                          Eliminar
+                                        </AlertDialogAction>
+                                      </AlertDialogFooter>
+                                    </AlertDialogContent>
+                                  </AlertDialog>
                                 </td>
                               </tr>
                             ))}
@@ -504,7 +828,11 @@ const ProjectDetailsPage = () => {
                     <div className="text-center py-8">
                       <Users className="h-12 w-12 text-gray-400 mx-auto mb-4" />
                       <p className="text-gray-500">No hay miembros asignados a este proyecto.</p>
-                      <Button variant="outline" className="mt-4">
+                      <Button 
+                        variant="outline" 
+                        className="mt-4"
+                        onClick={() => setIsAddMemberDialogOpen(true)}
+                      >
                         <Plus className="h-4 w-4 mr-2" /> Añadir miembros
                       </Button>
                     </div>
@@ -514,65 +842,55 @@ const ProjectDetailsPage = () => {
             </TabsContent>
 
             {/* Pestaña de Sprints */}
-            <TabsContent value="sprints">
-              <Card>
-                <CardHeader className="flex flex-row items-center justify-between">
-                  <div>
-                    <CardTitle>Sprints</CardTitle>
-                    <CardDescription>Ciclos de desarrollo del proyecto</CardDescription>
-                  </div>
-                  <Button variant="outline" size="sm">
-                    <Plus className="h-4 w-4 mr-2" /> Nuevo sprint
-                  </Button>
-                </CardHeader>
-                <CardContent>
-                  {isLoading ? (
-                    <div className="space-y-4">
-                      {[1, 2].map((i) => (
-                        <Skeleton key={i} className="h-24 w-full" />
-                      ))}
-                    </div>
-                  ) : project && project.sprints && project.sprints.length > 0 ? (
-                    <div className="space-y-4">
-                      {project.sprints.map((sprint) => (
-                        <Card key={sprint.id} className="overflow-hidden">
-                          <CardHeader className="p-4 pb-2">
-                            <div className="flex justify-between items-start">
-                              <CardTitle className="text-base">{sprint.name}</CardTitle>
-                              {getSprintStatusBadge(sprint.status)}
-                            </div>
-                            <div className="text-xs text-gray-500">
-                              {formatDate(sprint.start_date)} - {formatDate(sprint.end_date)}
-                            </div>
-                          </CardHeader>
-                          <CardContent className="p-4 pt-2">
-                            <p className="text-sm text-gray-600 mb-2">
-                              {sprint.description || 'Sin descripción'}
-                            </p>
-                            <div className="flex justify-between items-center">
-                              <div className="text-xs text-gray-500">
-                                {sprint.tasks ? `${sprint.tasks.length} tareas` : '0 tareas'}
-                              </div>
-                              <Button variant="ghost" size="sm" className="h-8">
-                                Ver detalles
-                              </Button>
-                            </div>
-                          </CardContent>
-                        </Card>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="text-center py-8">
-                      <Calendar className="h-12 w-12 text-gray-400 mx-auto mb-4" />
-                      <p className="text-gray-500">No hay sprints definidos para este proyecto.</p>
-                      <Button variant="outline" className="mt-4">
-                        <Plus className="h-4 w-4 mr-2" /> Crear sprint
-                      </Button>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            </TabsContent>
+<TabsContent value="sprints">
+  <Card>
+    <CardHeader className="flex flex-row items-center justify-between">
+      <div>
+        <CardTitle>Sprints</CardTitle>
+        <CardDescription>Ciclos de desarrollo del proyecto</CardDescription>
+      </div>
+      <Button variant="outline" size="sm">
+        <Plus className="h-4 w-4 mr-2" /> Nuevo sprint
+      </Button>
+    </CardHeader>
+    <CardContent>
+      {isLoading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {[1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-80 w-full" />
+          ))}
+        </div>
+      ) : project && project.sprints && project.sprints.length > 0 ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {project.sprints.map((sprint) => {
+            // Calcular estadísticas de tareas para cada sprint
+            const taskCount = sprint.tasks ? sprint.tasks.length : 0;
+            const completedTaskCount = sprint.tasks ? 
+              sprint.tasks.filter(task => task.status === 2).length : 0; // 2 = COMPLETED
+            
+            return (
+              <SprintCard
+                key={sprint.id}
+                sprint={sprint}
+                taskCount={taskCount}
+                completedTaskCount={completedTaskCount}
+onViewDetails={() => router.push(`/sprints/${sprint.id}`)}
+              />
+            );
+          })}
+        </div>
+      ) : (
+        <div className="text-center py-8">
+          <CalendarIcon className="h-12 w-12 text-gray-400 mx-auto mb-4" />
+          <p className="text-gray-500">No hay sprints definidos para este proyecto.</p>
+          <Button variant="outline" className="mt-4">
+            <Plus className="h-4 w-4 mr-2" /> Crear sprint
+          </Button>
+        </div>
+      )}
+    </CardContent>
+  </Card>
+</TabsContent>
           </Tabs>
         </div>
       </MainLayout>

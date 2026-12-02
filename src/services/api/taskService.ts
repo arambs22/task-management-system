@@ -26,6 +26,7 @@ export class TaskService {
   // Obtener una tarea por ID
   static async getTaskById(id: number): Promise<ITask | null> {
     try {
+      console.log('TaskService.getTaskById - ID recibido:', id);
       return await apiClient.get<ITask>(`${this.BASE_PATH}/${id}`);
     } catch (error) {
       console.error(`Error fetching task ${id}:`, error);
@@ -48,6 +49,7 @@ export class TaskService {
         priority: Number(taskData.priority),
         status: Number(taskData.status),
         estimated_hours: Number(taskData.estimated_hours),
+        real_hours: taskData.real_hours ? Number(taskData.real_hours) : null,
         project_id: taskData.project_id ? Number(taskData.project_id) : null,
         sprint_id: taskData.sprint_id ? Number(taskData.sprint_id) : null,
         subtasks: taskData.subtasks || [],
@@ -95,6 +97,7 @@ export class TaskService {
         priority: taskData.priority !== undefined ? taskData.priority : currentTask.priority,
         status: taskData.status !== undefined ? taskData.status : currentTask.status,
         estimated_hours: taskData.estimated_hours || currentTask.estimated_hours,
+        real_hours: taskData.real_hours !== undefined ? taskData.real_hours : currentTask.real_hours,
       };
 
       const updatedTask = await apiClient.put<ITask>(`${this.BASE_PATH}/${id}`, updatePayload);
@@ -115,4 +118,44 @@ export class TaskService {
       return false;
     }
   }
+  // Método para obtener tareas asignadas a un usuario específico
+static async getTasksByAssignedUser(userId: number): Promise<ITask[]> {
+  try {
+    return await apiClient.get<ITask[]>(`${this.BASE_PATH}/assigned/${userId}`);
+  } catch (error) {
+    console.error(`Error fetching tasks for user ${userId}:`, error);
+    // Si falla, intentar filtrar todas las tareas
+    try {
+      const allTasks = await this.getTasks();
+      return allTasks.filter(task => task.assigned_to === userId);
+    } catch (innerError) {
+      console.error('Fallback also failed:', innerError);
+      return [];
+    }
+  }
+}
+
+// Método para obtener las tareas completadas por un usuario en un sprint específico
+static async getCompletedTasksByUserAndSprint(userId: number, sprintId: number): Promise<ITask[]> {
+  try {
+    // Intentar primero con un endpoint específico si existe
+    return await apiClient.get<ITask[]>(`${this.BASE_PATH}/completed`, {
+      assigned_to: userId.toString(),
+      sprint_id: sprintId.toString()
+    });
+  } catch (error) {
+    console.error(`Error fetching completed tasks for user ${userId} in sprint ${sprintId}:`, error);
+    
+    // Si no hay un endpoint específico, obtener todas las tareas del sprint y filtrar
+    try {
+      const sprintTasks = await this.getTasks({ sprint_id: sprintId });
+      return sprintTasks.filter(
+        task => task.assigned_to === userId && task.status === TaskStatus.COMPLETED
+      );
+    } catch (innerError) {
+      console.error('Fallback also failed:', innerError);
+      return [];
+    }
+  }
+}
 }

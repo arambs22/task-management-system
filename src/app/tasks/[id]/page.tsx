@@ -15,16 +15,45 @@ import {
   Clock,
   Calendar,
   Users,
-  MessageSquare,
   CheckCircle2,
   XCircle,
   Edit,
   Trash,
   PlusCircle,
+  Timer,
+  BarChart3,
 } from 'lucide-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+  DialogFooter,
+} from '@/components/ui/dialog';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { Label } from '@/components/ui/label';
 
 // Importamos los servicios reales de API
-import { TaskService, SubtaskService, CommentService } from '@/services/api';
+import { TaskService, SubtaskService, CommentService, TaskAssigneeService, UserService } from '@/services/api';
 import ProtectedRoute from '@/components/auth/ProtectedRoute';
 
 export default function TaskDetailPage() {
@@ -39,53 +68,120 @@ export default function TaskDetailPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
 
+  // Estados para gestión de asignados
+  const [isAddAssigneeDialogOpen, setIsAddAssigneeDialogOpen] = useState(false);
+  const [availableUsers, setAvailableUsers] = useState<any[]>([]);
+  const [isLoadingUsers, setIsLoadingUsers] = useState(false);
+  const [selectedUserId, setSelectedUserId] = useState<string>('');
+  const [isAddingAssignee, setIsAddingAssignee] = useState(false);
+  const [isDeletingAssignee, setIsDeletingAssignee] = useState<number | null>(null);
+
   // El usuario por defecto para esta demo
   const demoUser = {
     username: 'djeison',
     userRole: UserRole.MANAGER,
-    id: 12, // Este ID se usará para los comentarios
+    id: 12,
+  };
+
+  // Cargar usuarios disponibles para asignar
+  const fetchAvailableUsers = async () => {
+    setIsLoadingUsers(true);
+    try {
+      const users = await UserService.getUsers();
+      const existingAssigneeIds = task?.asignees?.map(assignee => assignee.id) || [];
+      const filteredUsers = users.filter(user => !existingAssigneeIds.includes(user.id));
+      setAvailableUsers(filteredUsers);
+    } catch (err) {
+      console.error('Error al cargar usuarios disponibles:', err);
+    } finally {
+      setIsLoadingUsers(false);
+    }
+  };
+
+  // Asignar usuario a la tarea
+// Simplify the handleAddAssignee function
+const handleAddAssignee = async () => {
+  if (!selectedUserId || !task) return;
+
+  setIsAddingAssignee(true);
+  try {
+    const newAssignee = {
+      task_id: task.id!,
+      user_id: parseInt(selectedUserId)
+    };
+
+    const added = await TaskAssigneeService.addTaskAssignee(newAssignee);
+    if (added) {
+      await fetchTaskDetails();
+      setIsAddAssigneeDialogOpen(false);
+      setSelectedUserId('');
+    }
+  } catch (error) {
+    console.error('Error al asignar usuario:', error);
+  } finally {
+    setIsAddingAssignee(false);
+  }
+};
+  // Desasignar usuario de la tarea
+  const handleRemoveAssignee = async (userId: number) => {
+    if (!task) return;
+
+    setIsDeletingAssignee(userId);
+    try {
+      const success = await TaskAssigneeService.removeTaskAssignee(task.id!, userId);
+      if (success) {
+        await fetchTaskDetails();
+      }
+    } catch (error) {
+      console.error('Error al desasignar usuario:', error);
+    } finally {
+      setIsDeletingAssignee(null);
+    }
+  };
+
+  const fetchTaskDetails = async () => {
+    setIsLoading(true);
+    try {
+      const taskData = await TaskService.getTaskById(taskId);
+      if (taskData) {
+        setTask(taskData);
+
+        if (taskData.subtasks) {
+          setSubtasks(taskData.subtasks);
+        }
+
+        if (taskData.comments) {
+          setComments(taskData.comments);
+        }
+      } else {
+        console.error(`Task with ID ${taskId} not found`);
+        router.push('/tasks');
+      }
+    } catch (error) {
+      console.error(`Error fetching task ${taskId}:`, error);
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   useEffect(() => {
-    const fetchTaskDetails = async () => {
-      setIsLoading(true);
-      try {
-        // Obtener la tarea
-        const taskData = await TaskService.getTaskById(taskId);
-        if (taskData) {
-          setTask(taskData);
-
-          // Obtener subtareas
-          if (taskData.subtasks) {
-            setSubtasks(taskData.subtasks);
-          }
-
-          // Obtener comentarios
-          if (taskData.comments) {
-            setComments(taskData.comments);
-          }
-        } else {
-          console.error(`Task with ID ${taskId} not found`);
-          router.push('/tasks');
-        }
-      } catch (error) {
-        console.error(`Error fetching task ${taskId}:`, error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
     if (taskId) {
       fetchTaskDetails();
     }
   }, [taskId, router]);
+
+  useEffect(() => {
+    if (isAddAssigneeDialogOpen) {
+      fetchAvailableUsers();
+    }
+  }, [isAddAssigneeDialogOpen, task]);
 
   // Helper para obtener badge según el estado
   const getStatusBadge = (status: TaskStatus) => {
     switch (status) {
       case TaskStatus.TODO:
         return (
-          <Badge variant="outline" className="bg-gray-100">
+          <Badge variant="outline" className="bg-muted">
             Por hacer
           </Badge>
         );
@@ -113,7 +209,7 @@ export default function TaskDetailPage() {
     switch (priority) {
       case 1:
         return (
-          <Badge variant="outline" className="bg-gray-100">
+          <Badge variant="outline" className="bg-muted">
             Baja
           </Badge>
         );
@@ -156,7 +252,6 @@ export default function TaskDetailPage() {
     try {
       const updatedSubtask = await SubtaskService.updateSubtask(subtaskId, { status });
       if (updatedSubtask) {
-        // Actualizar la lista de subtareas
         setSubtasks((prev) =>
           prev.map((subtask) => (subtask.id === subtaskId ? updatedSubtask : subtask))
         );
@@ -180,9 +275,8 @@ export default function TaskDetailPage() {
 
       const createdComment = await CommentService.createComment(commentData);
       if (createdComment) {
-        // Añadir el nuevo comentario a la lista
         setComments((prev) => [...prev, createdComment]);
-        setNewComment(''); // Limpiar el input
+        setNewComment('');
       }
     } catch (error) {
       console.error(`Error adding comment:`, error);
@@ -198,7 +292,7 @@ export default function TaskDetailPage() {
       >
         <MainLayout username={demoUser.username} userRole={demoUser.userRole}>
           <div className="flex justify-center items-center h-64">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-500"></div>
+            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
           </div>
         </MainLayout>
       </ProtectedRoute>
@@ -212,8 +306,8 @@ export default function TaskDetailPage() {
       >
         <MainLayout username={demoUser.username} userRole={demoUser.userRole}>
           <div className="text-center p-8">
-            <h2 className="text-2xl font-bold text-gray-800 mb-2">Tarea no encontrada</h2>
-            <p className="text-gray-600 mb-6">
+            <h2 className="text-2xl font-bold text-foreground mb-2">Tarea no encontrada</h2>
+            <p className="text-muted-foreground mb-6">
               La tarea que estás buscando no existe o ha sido eliminada.
             </p>
             <Link href="/tasks" passHref>
@@ -241,7 +335,7 @@ export default function TaskDetailPage() {
                   <ChevronLeft className="h-4 w-4 mr-1" /> Volver
                 </Button>
               </Link>
-              <h1 className="text-2xl font-bold">{task.title}</h1>
+              <h1 className="text-2xl font-bold text-foreground">{task.title}</h1>
             </div>
             <div className="flex items-center space-x-2">
               <Link href={`/tasks/${task.id}/edit`} passHref>
@@ -264,19 +358,19 @@ export default function TaskDetailPage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div>
-                    <h3 className="text-sm font-medium text-gray-500 mb-1">Descripción</h3>
-                    <p className="text-gray-800">{task.description}</p>
+                    <h3 className="text-sm font-medium text-muted-foreground mb-1">Descripción</h3>
+                    <p className="text-foreground">{task.description}</p>
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <h3 className="text-sm font-medium text-gray-500 mb-1">Estado</h3>
+                      <h3 className="text-sm font-medium text-muted-foreground mb-1">Estado</h3>
                       <div className="flex items-center space-x-2">
                         {getStatusBadge(task.status)}
                       </div>
                     </div>
                     <div>
-                      <h3 className="text-sm font-medium text-gray-500 mb-1">Prioridad</h3>
+                      <h3 className="text-sm font-medium text-muted-foreground mb-1">Prioridad</h3>
                       <div className="flex items-center space-x-2">
                         {getPriorityBadge(task.priority)}
                       </div>
@@ -285,23 +379,51 @@ export default function TaskDetailPage() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="flex items-start">
-                      <Calendar className="h-5 w-5 text-gray-500 mr-2 mt-0.5" />
+                      <Calendar className="h-5 w-5 text-muted-foreground mr-2 mt-0.5" />
                       <div>
-                        <h3 className="text-sm font-medium text-gray-500">Fecha de vencimiento</h3>
-                        <p className="text-gray-800">{formatDate(task.due_date)}</p>
+                        <h3 className="text-sm font-medium text-muted-foreground">Fecha de vencimiento</h3>
+                        <p className="text-foreground">{formatDate(task.due_date)}</p>
                       </div>
                     </div>
                     <div className="flex items-start">
-                      <Clock className="h-5 w-5 text-gray-500 mr-2 mt-0.5" />
+                      <Clock className="h-5 w-5 text-muted-foreground mr-2 mt-0.5" />
                       <div>
-                        <h3 className="text-sm font-medium text-gray-500">Horas estimadas</h3>
-                        <p className="text-gray-800">{task.estimated_hours} horas</p>
+                        <h3 className="text-sm font-medium text-muted-foreground">Horas estimadas</h3>
+                        <p className="text-foreground">{task.estimated_hours} horas</p>
                       </div>
                     </div>
                   </div>
 
-                  <div className="pt-4 border-t">
-                    <h3 className="text-sm font-medium text-gray-500 mb-3">Cambiar estado</h3>
+                  {task.real_hours && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="flex items-start">
+                        <Timer className="h-5 w-5 text-blue-500 mr-2 mt-0.5" />
+                        <div>
+                          <h3 className="text-sm font-medium text-muted-foreground">Horas reales trabajadas</h3>
+                          <p className="text-foreground">{task.real_hours} horas</p>
+                        </div>
+                      </div>
+                      <div className="flex items-start">
+                        <BarChart3 className="h-5 w-5 text-purple-500 mr-2 mt-0.5" />
+                        <div>
+                          <h3 className="text-sm font-medium text-muted-foreground">Eficiencia</h3>
+                          <p className={`font-medium ${
+                            task.real_hours <= task.estimated_hours 
+                              ? 'text-green-600' 
+                              : task.real_hours <= task.estimated_hours * 1.5 
+                              ? 'text-yellow-600' 
+                              : 'text-red-600'
+                          }`}>
+                            {((task.estimated_hours / task.real_hours) * 100).toFixed(0)}%
+                            {task.real_hours <= task.estimated_hours && ' ✓'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-4 border-t border-border">
+                    <h3 className="text-sm font-medium text-muted-foreground mb-3">Cambiar estado</h3>
                     <div className="flex flex-wrap gap-2">
                       <Button
                         variant={task.status === TaskStatus.TODO ? 'default' : 'outline'}
@@ -352,11 +474,11 @@ export default function TaskDetailPage() {
                       {subtasks.map((subtask) => (
                         <div
                           key={subtask.id}
-                          className="flex items-center justify-between p-3 bg-gray-50 rounded-md"
+                          className="flex items-center justify-between p-3 bg-muted/50 rounded-md"
                         >
                           <div className="flex-1">
-                            <h4 className="font-medium">{subtask.title}</h4>
-                            <p className="text-sm text-gray-600">{subtask.description}</p>
+                            <h4 className="font-medium text-foreground">{subtask.title}</h4>
+                            <p className="text-sm text-muted-foreground">{subtask.description}</p>
                           </div>
                           <div className="flex items-center space-x-2">
                             {getStatusBadge(subtask.status)}
@@ -386,7 +508,7 @@ export default function TaskDetailPage() {
                       ))}
                     </div>
                   ) : (
-                    <div className="text-center py-8 text-gray-500">
+                    <div className="text-center py-8 text-muted-foreground">
                       No hay subtareas para esta tarea
                     </div>
                   )}
@@ -403,17 +525,17 @@ export default function TaskDetailPage() {
                     {comments && comments.length > 0 ? (
                       <div className="space-y-4">
                         {comments.map((comment) => (
-                          <div key={comment.id} className="bg-gray-50 p-4 rounded-md">
+                          <div key={comment.id} className="bg-muted/50 p-4 rounded-md">
                             <div className="flex items-center justify-between mb-2">
                               <div className="flex items-center">
                                 <div className="h-8 w-8 rounded-full bg-blue-500 flex items-center justify-center text-white font-bold">
                                   {comment.user?.username?.charAt(0).toUpperCase() || 'U'}
                                 </div>
                                 <div className="ml-2">
-                                  <p className="font-medium">
+                                  <p className="font-medium text-foreground">
                                     {comment.user?.username || 'Usuario'}
                                   </p>
-                                  <p className="text-xs text-gray-500">
+                                  <p className="text-xs text-muted-foreground">
                                     {comment.created_at
                                       ? new Date(comment.created_at).toLocaleString()
                                       : 'Sin fecha'}
@@ -421,12 +543,12 @@ export default function TaskDetailPage() {
                                 </div>
                               </div>
                             </div>
-                            <p className="text-gray-800">{comment.content}</p>
+                            <p className="text-foreground">{comment.content}</p>
                           </div>
                         ))}
                       </div>
                     ) : (
-                      <div className="text-center py-4 text-gray-500">
+                      <div className="text-center py-4 text-muted-foreground">
                         No hay comentarios para esta tarea
                       </div>
                     )}
@@ -458,25 +580,25 @@ export default function TaskDetailPage() {
                   <CardTitle className="text-lg">Información adicional</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-4">
-                  <div>
-                    <h3 className="text-sm font-medium text-gray-500 mb-1">Proyecto</h3>
-                    <p className="text-gray-800">
-                      {task.sprint_id ? (
-                        <Link
-                          href={`/projects/${task.sprint_id}`}
-                          className="text-blue-500 hover:underline"
-                        >
-                          Proyecto #{task.sprint_id}
-                        </Link>
-                      ) : (
-                        'Sin proyecto asignado'
-                      )}
-                    </p>
-                  </div>
+{/* <div>
+  <h3 className="text-sm font-medium text-muted-foreground mb-1">Proyecto</h3>
+  <p className="text-foreground">
+    {task.sprint?.project_id ? (
+      <Link
+        href={`/projects/${task.sprint.project_id}`}
+        className="text-blue-500 hover:underline"
+      >
+        Proyecto #{task.sprint.project_id}
+      </Link>
+    ) : (
+      'Sin proyecto asignado'
+    )}
+  </p>
+</div> */}
 
                   <div>
-                    <h3 className="text-sm font-medium text-gray-500 mb-1">Sprint</h3>
-                    <p className="text-gray-800">
+                    <h3 className="text-sm font-medium text-muted-foreground mb-1">Sprint</h3>
+                    <p className="text-foreground">
                       {task.sprint_id ? (
                         <Link
                           href={`/sprints/${task.sprint_id}`}
@@ -491,42 +613,139 @@ export default function TaskDetailPage() {
                   </div>
 
                   <div>
-                    <h3 className="text-sm font-medium text-gray-500 mb-1">Fecha de creación</h3>
-                    <p className="text-gray-800">{formatDate(task.created_at)}</p>
+                    <h3 className="text-sm font-medium text-muted-foreground mb-1">Fecha de creación</h3>
+                    <p className="text-foreground">{formatDate(task.created_at)}</p>
                   </div>
 
                   <div>
-                    <h3 className="text-sm font-medium text-gray-500 mb-1">Última actualización</h3>
-                    <p className="text-gray-800">{formatDate(task.updated_at)}</p>
+                    <h3 className="text-sm font-medium text-muted-foreground mb-1">Última actualización</h3>
+                    <p className="text-foreground">{formatDate(task.updated_at)}</p>
                   </div>
                 </CardContent>
               </Card>
 
-              {/* Miembros asignados */}
+              {/* Usuarios asignados */}
               <Card>
-                <CardHeader>
+                <CardHeader className="flex flex-row items-center justify-between">
                   <CardTitle className="text-lg">Asignados</CardTitle>
+                  <Dialog open={isAddAssigneeDialogOpen} onOpenChange={setIsAddAssigneeDialogOpen}>
+                    <DialogTrigger asChild>
+                      <Button variant="outline" size="sm">
+                        <Users className="h-4 w-4 mr-1" /> Asignar usuario
+                      </Button>
+                    </DialogTrigger>
+                    <DialogContent>
+                      <DialogHeader>
+                        <DialogTitle>Asignar Usuario a la Tarea</DialogTitle>
+                        <DialogDescription>
+                          Selecciona un usuario para asignar a esta tarea.
+                        </DialogDescription>
+                      </DialogHeader>
+                      
+                      <div className="space-y-4 py-4">
+                        <div className="space-y-2">
+                          <Label htmlFor="user">Usuario</Label>
+                          <Select onValueChange={setSelectedUserId} value={selectedUserId}>
+                            <SelectTrigger id="user" className="w-full">
+                              <SelectValue placeholder="Selecciona un usuario" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {isLoadingUsers ? (
+                                <SelectItem value="loading" disabled>Cargando usuarios...</SelectItem>
+                              ) : availableUsers.length > 0 ? (
+                                availableUsers.map(user => (
+                                  <SelectItem key={user.id} value={String(user.id)}>
+                                    {user.username} ({user.email})
+                                  </SelectItem>
+                                ))
+                              ) : (
+                                <SelectItem value="none" disabled>No hay usuarios disponibles</SelectItem>
+                              )}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        
+
+                      </div>
+                      
+                      <DialogFooter>
+                        <Button variant="outline" onClick={() => setIsAddAssigneeDialogOpen(false)}>
+                          Cancelar
+                        </Button>
+                        <Button onClick={handleAddAssignee} disabled={isAddingAssignee || !selectedUserId}>
+                          {isAddingAssignee ? 'Asignando...' : 'Asignar Usuario'}
+                        </Button>
+                      </DialogFooter>
+                    </DialogContent>
+                  </Dialog>
                 </CardHeader>
                 <CardContent>
-                  <div className="flex items-center space-x-2 mb-4">
-                    <div className="h-8 w-8 rounded-full bg-blue-500 flex items-center justify-center text-white font-bold">
-                      D
+                  {task.asignees && task.asignees.length > 0 ? (
+                    <div className="space-y-3">
+                      {task.asignees.map((assignee) => (
+                        <div key={assignee.id} className="flex items-center justify-between p-3 bg-muted/50 rounded-md">
+                          <div className="flex items-center space-x-3">
+                            <div className="h-8 w-8 rounded-full bg-blue-500 flex items-center justify-center text-white font-bold">
+                              {assignee.username.charAt(0).toUpperCase()}
+                            </div>
+                            <div>
+                              <p className="font-medium text-foreground">{assignee.fullName || assignee.username}</p>
+                              <p className="text-xs text-muted-foreground">{assignee.email}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center space-x-2">
+                            <Badge variant="outline">Asignado</Badge>
+                            <AlertDialog>
+                              <AlertDialogTrigger asChild>
+                                <Button 
+                                  variant="ghost" 
+                                  size="sm" 
+                                  className="h-8 w-8 p-0"
+                                  disabled={isDeletingAssignee === assignee.id}
+                                >
+                                  <Trash className="h-4 w-4 text-red-500" />
+                                </Button>
+                              </AlertDialogTrigger>
+                              <AlertDialogContent>
+                                <AlertDialogHeader>
+                                  <AlertDialogTitle>¿Desasignar usuario?</AlertDialogTitle>
+                                  <AlertDialogDescription>
+                                    ¿Estás seguro de que deseas desasignar a {assignee.fullName || assignee.username} de esta tarea?
+                                  </AlertDialogDescription>
+                                </AlertDialogHeader>
+                                <AlertDialogFooter>
+                                  <AlertDialogCancel>Cancelar</AlertDialogCancel>
+                                  <AlertDialogAction 
+                                    onClick={() => handleRemoveAssignee(assignee.id)}
+                                    className="bg-red-600 hover:bg-red-700"
+                                  >
+                                    Desasignar
+                                  </AlertDialogAction>
+                                </AlertDialogFooter>
+                              </AlertDialogContent>
+                            </AlertDialog>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                    <div>
-                      <p className="font-medium">Diego Villanueva</p>
-                      <p className="text-xs text-gray-500">Responsable principal</p>
-                    </div>
-                  </div>
-
-                  <Button variant="outline" size="sm" className="w-full">
-                    <Users className="h-4 w-4 mr-1" /> Asignar usuarios
-                  </Button>
-                </CardContent>
-              </Card>
-            </div>
-          </div>
-        </div>
-      </MainLayout>
-    </ProtectedRoute>
-  );
+                  ) : (
+                    <div className="text-center py-8 text-muted-foreground">
+                      <Users className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
+                      <p>No hay usuarios asignados a esta tarea</p>
+                      <Button 
+className="mt-4"
+                       onClick={() => setIsAddAssigneeDialogOpen(true)}
+                     >
+                       <Users className="h-4 w-4 mr-2" /> Asignar usuario
+                     </Button>
+                   </div>
+                 )}
+               </CardContent>
+             </Card>
+           </div>
+         </div>
+       </div>
+     </MainLayout>
+   </ProtectedRoute>
+ );
 }
